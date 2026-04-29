@@ -211,7 +211,6 @@ function writeStorage(key, value) {
     window.localStorage.setItem(key, JSON.stringify(value));
   }
 }
-
 function createId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -248,6 +247,26 @@ async function deleteTaskAPI(id) {
   } catch (error) {
     console.error('Error deleting task:', error);
     throw error;
+  }
+}
+
+async function fetchSessions() {
+  try {
+    const response = await axios.get('http://localhost:5000/api/sessions');
+    return response.data.map(normalizeSession);
+  } catch (error) {
+    console.error('Error fetching sessions:', error);
+    return readStorage(STORAGE_KEYS.sessions, []).map(normalizeSession);
+  }
+}
+
+async function saveSession(session) {
+  try {
+    const response = await axios.post('http://localhost:5000/api/sessions', session);
+    return normalizeSession(response.data);
+  } catch (error) {
+    console.error('Error saving session:', error);
+    return null;
   }
 }
 
@@ -434,9 +453,7 @@ function App() {
   const [tasks, setTasks] = useState(() =>
     readStorage(STORAGE_KEYS.tasks, []).map(normalizeTask)
   );
-  const [sessions, setSessions] = useState(() =>
-    readStorage(STORAGE_KEYS.sessions, []).map(normalizeSession)
-  );
+  const [sessions, setSessions] = useState([]);
   const [form, setForm] = useState(makeBlankForm);
   const [editingId, setEditingId] = useState("");
   const [filters, setFilters] = useState({
@@ -449,6 +466,7 @@ function App() {
   const [focusMinutes, setFocusMinutes] = useState(45);
   const [timeLeft, setTimeLeft] = useState(45 * 60);
   const [focusRunning, setFocusRunning] = useState(false);
+  const focusEndTimeRef = useRef(null);
   const [selectedTaskId, setSelectedTaskId] = useState("");
   const [now, setNow] = useState(new Date());
   const [rotatingLineIndex, setRotatingLineIndex] = useState(0);
@@ -477,16 +495,16 @@ function App() {
   }, []);
 
   useEffect(() => {
+    fetchSessions().then(setSessions);
+  }, []);
+
+  useEffect(() => {
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, [route]);
 
   useEffect(() => {
     writeStorage(STORAGE_KEYS.tasks, tasks);
   }, [tasks]);
-
-  useEffect(() => {
-    writeStorage(STORAGE_KEYS.sessions, sessions);
-  }, [sessions]);
 
   useEffect(() => {
     const clock = window.setInterval(() => {
@@ -506,37 +524,47 @@ function App() {
 
   useEffect(() => {
     if (!focusRunning) {
-      return;
+      return undefined;
+    }
+
+    if (!focusEndTimeRef.current) {
+      focusEndTimeRef.current = Date.now() + timeLeft * 1000;
     }
 
     const timer = window.setInterval(() => {
-      setTimeLeft((current) => {
-        if (current <= 1) {
+      setTimeLeft(() => {
+        const nowMs = Date.now();
+        const remainingSeconds = Math.max(
+          0,
+          Math.ceil((focusEndTimeRef.current - nowMs) / 1000)
+        );
+
+        if (remainingSeconds <= 0) {
           const linkedTask = activeTasks.find((task) => task.id === selectedTaskId);
 
+          focusEndTimeRef.current = null;
           setFocusRunning(false);
-          setSessions((existing) =>
-            [
-              {
-                id: createId(),
-                taskId: selectedTaskId || "",
-                taskTitle: linkedTask?.title || "Independent focus block",
-                minutes: focusMinutes,
-                finishedAt: new Date().toISOString(),
-              },
-              ...existing,
-            ].slice(0, 14)
-          );
+          const session = {
+            taskId: selectedTaskId || "",
+            taskTitle: linkedTask?.title || "Independent focus block",
+            minutes: focusMinutes,
+            finishedAt: new Date().toISOString(),
+          };
+          saveSession(session).then((saved) => {
+            if (saved) {
+              setSessions((existing) => [saved, ...existing].slice(0, 14));
+            }
+          });
           setFlashMessage("Session finished. That was clean work.");
           return focusMinutes * 60;
         }
 
-        return current - 1;
+        return remainingSeconds;
       });
-    }, 1000);
+    }, 250);
 
     return () => window.clearInterval(timer);
-  }, [focusRunning, focusMinutes, selectedTaskId, activeTasks]);
+  }, [focusRunning, focusMinutes, selectedTaskId, activeTasks, timeLeft]);
 
   useEffect(() => {
     if (!flashMessage) return undefined;
@@ -927,15 +955,29 @@ function App() {
     }
   }
 
-  function handlePreset(minutes) {
-    setFocusRunning(false);
-    setFocusMinutes(minutes);
-    setTimeLeft(minutes * 60);
+  function handleFocusMinutesChange(e) {
+    const newMinutes = Number(e.target.value) || 25;
+    if (!focusRunning) {
+      setFocusMinutes(newMinutes);
+      setTimeLeft(newMinutes * 60);
+      focusEndTimeRef.current = null;
+    }
   }
 
   function handleResetTimer() {
     setFocusRunning(false);
     setTimeLeft(focusMinutes * 60);
+    focusEndTimeRef.current = null;
+  }
+
+  function handleToggleRun() {
+    if (focusRunning) {
+      focusEndTimeRef.current = null;
+      setFocusRunning(false);
+      return;
+    }
+
+    setFocusRunning(true);
   }
 
   function clearFilters() {
@@ -992,10 +1034,10 @@ function App() {
         focusMinutes={focusMinutes}
         focusProgress={focusProgress}
         focusRunning={focusRunning}
-        onPreset={handlePreset}
+        onFocusMinutesChange={handleFocusMinutesChange}
         onResetTimer={handleResetTimer}
         onSelectTask={setSelectedTaskId}
-        onToggleRun={() => setFocusRunning((current) => !current)}
+        onToggleRun={handleToggleRun}
         selectedFocusTask={selectedFocusTask}
         selectedTaskId={selectedTaskId}
         sessions={sessions}
@@ -1694,7 +1736,7 @@ function FocusPage({
   focusMinutes,
   focusProgress,
   focusRunning,
-  onPreset,
+  onFocusMinutesChange,
   onResetTimer,
   onSelectTask,
   onToggleRun,
@@ -1726,9 +1768,13 @@ function FocusPage({
             <div
               className="focus-ring"
               style={{
-                background: `conic-gradient(var(--cyan) ${focusProgress}%, rgba(255, 255, 255, 0.08) ${focusProgress}% 100%)`,
+                "--focus-progress": `${focusProgress}%`,
+                "--gold-rotation": `${Math.min(360, Math.max(0, focusProgress * 3.6))}deg`,
+                "--gold-opacity": `${(1 - Math.min(1, focusProgress / 100)) * 0.85 + 0.15}`,
               }}
             >
+              <div className="focus-ring__orbital" />
+              <div className="focus-ring__progress" />
               <div className="focus-ring__inner">
                 <span className="focus-ring__caption">Focus Clock</span>
                 <strong className="focus-ring__time">{formatTimer(timeLeft)}</strong>
@@ -1741,20 +1787,18 @@ function FocusPage({
             </div>
 
             <div className="focus-controls">
-              <div className="preset-row">
-                {[25, 45, 60].map((preset) => (
-                  <button
-                    className={`button ${
-                      focusMinutes === preset ? "button--primary" : "button--ghost"
-                    }`}
-                    key={preset}
-                    onClick={() => onPreset(preset)}
-                    type="button"
-                  >
-                    {preset}m
-                  </button>
-                ))}
-              </div>
+              <label className="field">
+                <span>Focus Duration (minutes)</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="300"
+                  value={focusMinutes}
+                  onChange={onFocusMinutesChange}
+                  disabled={focusRunning}
+                  placeholder="Enter minutes"
+                />
+              </label>
 
               <label className="field">
                 <span>Attach task</span>

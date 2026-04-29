@@ -2,6 +2,7 @@ const express = require("express");
 const cors = require("cors");
 
 const taskRoutes = require("./routes/taskRoutes");
+const sessionRoutes = require("./routes/sessionRoutes");
 
 const app = express();
 
@@ -15,6 +16,7 @@ app.get("/", (req, res) => {
 
 // Connect routes
 app.use("/api/tasks", taskRoutes);
+app.use("/api/sessions", sessionRoutes);
 
 const PORT = 5000;
 app.listen(PORT, () => {
